@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.env.*
+# Keep local RPC samples and CI reports out of commits.
+*.jsonl
+!mainnet.jsonl
+block.json
+report.json
+captures/
