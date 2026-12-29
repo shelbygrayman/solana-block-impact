@@ -28,6 +28,53 @@ First rejected slot 487294674
 
 The second exits 0. It tests a request ceiling only. Verify that your decoder and downstream storage actually support the versions you request.
 
+## Check outgoing requests before deployment
+
+Run the check against the JSON bodies your app sends to its RPC transport. A version setting on one batch member says nothing about the other calls in that batch. This offline check identifies the exact line and item where the app requests too little or exceeds its decoder's capabilities.
+
+Try these two synthetic lookups. Both share one HTTP body. The second omits the version setting, so the command exits 1.
+
+```sh
+python3 request_check.py - <<'JSONL'
+[{"jsonrpc":"2.0","id":1,"method":"getBlock","params":[42,{"maxSupportedTransactionVersion":1}]},{"jsonrpc":"2.0","id":2,"method":"getTransaction","params":["redacted"]}]
+JSONL
+```
+
+```text
+Requests 2 | Checked 2 | Failed 1 | Required v1 | Decoder v1
+Line 1, item 2 | getTransaction | omitted_cap
+```
+
+Save one compact JSON object or nonempty batch per line. Use a single policy per file. In CI, capture outgoing requests at a test transport before sending them, redact sensitive values, and keep captures out of git.
+
+```sh
+python3 request_check.py captures/requests.jsonl --json
+python3 request_check.py captures/v0.jsonl --require-version 0 --decoder-max 0
+```
+
+The default policy requires v1 reads and assumes the application can decode through v1. Set both flags to match the actual reader. A v0-only decoder cannot satisfy a v1 requirement. Confirm decoder support before raising a request ceiling.
+
+| Finding | What to check |
+| --- | --- |
+| `omitted_cap` | Without `maxSupportedTransactionVersion`, the RPC allows only legacy transactions. This includes shorthand encoding strings. |
+| `below_required` | The reader needs v1 but the request allows only legacy and v0. |
+| `above_decoder` | The request can return a version above the declared decoder ceiling. |
+| `invalid_cap` | Use the JSON integer 0 or 1. The checker rejects strings, booleans, null and unmodeled values. |
+
+The check covers [getTransaction](https://solana.com/developers/docs/rpc/http/gettransaction) and [getBlock](https://solana.com/developers/docs/rpc/http/getblock) with full or accounts details. Signatures and none are exempt from version checks, though malformed caps still count as findings. Other methods are counted as ignored. No transaction contents, signatures or IDs appear in reports.
+
+* Exit 0 means all checked calls satisfy the policy.
+* Exit 1 means at least one finding. `--limit` caps the examples shown, default 20. Totals always include every finding. Line and item numbers start at 1.
+* Exit 2 means invalid input, an inconsistent policy, or no applicable evidence. A signatures-only sample cannot pass the gate.
+
+This checks request settings only. It does not validate signatures, all RPC options, decoder behavior or the actual versions at a slot. For the latter, use the inventory check above.
+
+### Batch benchmark
+
+Run `python3 bench_requests.py`. Each of 2,500 synthetic batches contains eight calls. Every body contains the version key. Among 20,000 calls, the checker finds 5,000 omissions, 2,500 caps below v1 and 2,500 string caps. Another 5,000 meet the policy, 2,500 are exempt and 2,500 use another method.
+
+Two local runs on Linux x86_64 with Python 3.12.16 had medians of **62.838 ms** and **126.516 ms**. Each used seven timed passes after one warmup. Timing varies with host load. This includes in-memory JSONL parsing and analysis, excluding fixture generation, network, disk and report serialization. Each run checks category totals.
+
 ## Why a count by version can mislead
 
 Under the [getBlock rules](https://solana.com/developers/docs/rpc/http/getblock), a version above the requested ceiling causes error `-32015` for the entire full or accounts response. A successful signatures-only probe therefore tells you little about whether your production consumer can read a block. A provider returning a failed response cannot tell you how many transactions it contained. Collect your sample independently using a compatible reader.
