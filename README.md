@@ -4,7 +4,7 @@
 
 A single v1 transaction can stop a v0 reader from fetching an entire block. In the three blocks below, that would hide 637 v1 transactions **plus 367 older transactions**. Block Impact measures both numbers from a saved capture.
 
-This is a local Python 3.10+ CLI. No dependencies, keys, RPC calls or telemetry.
+The Python 3.10+ CLI works offline without dependencies, keys or telemetry. A separate [optional probe](#verify-the-model-on-public-mainnet) can compare the model with live RPC responses.
 
 ## One minute demo
 
@@ -45,7 +45,31 @@ On 29 December 2026 I transcribed the version counts from three consecutive bloc
 | [487294676](https://explorer.solana.com/block/487294676) | 33 | 41 | 130 | 0 | 204 |
 | Total | 116 | 251 | 637 | 0 | 1,004 |
 
-This small sample is useful for reproduction. It cannot establish network-wide adoption. The v0 failure is a modeled outcome, with no live v0 request made by this tool.
+This small sample is useful for reproduction. It cannot establish network-wide adoption. The example above is a model prediction. Run the optional probe to check current responses.
+
+## Verify the model on public mainnet
+
+The optional probe makes nine read-only requests to `https://api.mainnet.solana.com` before retries. The ordinary CLI and unit tests remain offline.
+
+```sh
+python3 live_compare.py
+```
+
+For each of the three sample slots, the probe sends the following finalized `getBlock` requests with JSON encoding and rewards disabled.
+
+| Detail | Maximum version | Check |
+| --- | ---: | --- |
+| Full | 1 | Compare the blockhash and version counts with the pinned sample. Collect the first signatures. |
+| Signatures | 0 | Compare the blockhash and the complete ordered ID list with the first response. |
+| Full | 0 | Compare the actual version rejection or successful read with the offline prediction. |
+
+The expected outcome is a successful full v1 read and a successful signatures-only v0 read alongside error `-32015` for the full v0 read. Only that specific RPC error counts as a version rejection. The probe compares observations from one public provider. It cannot establish SDK readiness or provider-wide behavior.
+
+* Exit 0 means the sample matches the model and the control reads agree.
+* Exit 1 means complete observations disagree with the predicted behavior.
+* Exit 2 means insufficient evidence. Check endpoint availability, history, response size and sample consistency. The probe retries HTTP 429 twice and never treats a transport failure as a version rejection.
+
+Manual runs of [Block Impact](.github/workflows/test.yml) run this probe after all three offline test jobs pass. Pushes and pull requests only run offline checks. The output contains aggregate counts and public slots, with no raw transaction payloads.
 
 ## Use your own blocks
 

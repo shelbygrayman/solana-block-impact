@@ -38,3 +38,18 @@ jobs:
       - name: Check both benchmark distributions
         if: matrix.python == '3.12'
         run: python bench.py
+
+  mainnet:
+    if: github.event_name == 'workflow_dispatch'
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Compare getBlock version limits on three finalized mainnet slots
+        run: python live_compare.py
