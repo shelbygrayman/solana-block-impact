@@ -1,0 +1,105 @@
+# Solana Block Impact
+
+[![Tests](https://github.com/shelbygrayman/solana-block-impact/actions/workflows/test.yml/badge.svg)](https://github.com/shelbygrayman/solana-block-impact/actions/workflows/test.yml)
+
+A single v1 transaction can stop a v0 reader from fetching an entire block. In the three blocks below, that would hide 637 v1 transactions **plus 367 older transactions**. Block Impact measures both numbers from a saved capture.
+
+This is a local Python 3.10+ CLI. No dependencies, keys, RPC calls or telemetry.
+
+## One minute demo
+
+Clone the repo and compare two request settings on the same mainnet sample.
+
+```sh
+git clone https://github.com/shelbygrayman/solana-block-impact.git
+cd solana-block-impact
+python3 block_impact.py mainnet.jsonl --max-version 0
+python3 block_impact.py mainnet.jsonl --max-version 1 --json
+```
+
+The first command exits 1 intentionally. It models a full block reader capped at v0.
+
+```text
+getBlock full | version cap 0 | 1,004 transactions
+3 of 3 blocks rejected by version
+1,004 blocked | 637 above cap | 367 otherwise readable
+First rejected slot 487294674
+```
+
+The second exits 0. It tests a request ceiling only. Verify that your decoder and downstream storage actually support the versions you request.
+
+## Why a count by version can mislead
+
+Under the [getBlock rules](https://solana.com/developers/docs/rpc/http/getblock), a version above the requested ceiling causes error `-32015` for the entire full or accounts response. A successful signatures-only probe therefore tells you little about whether your production consumer can read a block. A provider returning a failed response cannot tell you how many transactions it contained. Collect your sample independently using a compatible reader.
+
+[This provider report](https://x.com/BoltRPC/status/2136493435288686695) and [this SDK discussion](https://x.com/nykdotdev/status/2137000494690111999) motivated the test. The model uses the documented RPC rules, independent of either author's test results.
+
+## Sample provenance
+
+On 29 December 2026 I transcribed the version counts from three consecutive block pages on Solana Explorer. The totals match the [independent count from the backfill test](https://github.com/shelbygrayman/solana-replay-check/actions/runs/52464110264) over the same slots.
+
+| Mainnet slot | Legacy | v0 | v1 | v2 | Total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [487294674](https://explorer.solana.com/block/487294674) | 40 | 91 | 232 | 0 | 363 |
+| [487294675](https://explorer.solana.com/block/487294675) | 43 | 119 | 275 | 0 | 437 |
+| [487294676](https://explorer.solana.com/block/487294676) | 33 | 41 | 130 | 0 | 204 |
+| Total | 116 | 251 | 637 | 0 | 1,004 |
+
+This small sample is useful for reproduction. It cannot establish network-wide adoption. The v0 failure is a modeled outcome, with no live v0 request made by this tool.
+
+## Use your own blocks
+
+Pass one object per line. Use one cluster and an explicit, unique numeric slot per object. Feed full or accounts responses that include each transaction's version. The checker reads only version fields and counts. It does not validate block ancestry, payloads, finality or whether a capture omitted entire slots.
+
+```json
+{"slot":42,"transactions":[{"version":"legacy"},{"version":0},{"version":1}]}
+{"slot":43,"result":{"transactions":[{"version":0}]}}
+```
+
+An augmented getBlock result or a JSON-RPC response with the requested slot added at the top level both work. To avoid sharing payloads, supply local counts in the format used by mainnet.jsonl. Every version bucket and the total must be explicit.
+
+```sh
+python3 block_impact.py capture.jsonl --max-version omitted --details accounts --json
+python3 block_impact.py - --max-version 0 --details signatures < capture.jsonl
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--max-version omitted` | Model a request without maxSupportedTransactionVersion, which permits legacy only. |
+| `--max-version 0` | Allow legacy and v0. This is the default for comparison. |
+| `--max-version 1` | Also allow v1. |
+| `--max-version 2` | Hypothetical ceiling only. All inputs containing v2 are marked as scenarios. |
+| `--details` | Model full, accounts, signatures or none. The last two bypass this version check, but provide no full payloads. Input still requires version evidence. |
+| `--json` | Include counts and every affected slot, sorted numerically. |
+
+Exit 0 means no modeled version rejection. Exit 1 means one or more requests would be rejected. Exit 2 means the supplied evidence is incomplete, malformed or unsupported. No partial report is printed. Invalid versions, duplicate slots, RPC errors and conflicting totals fail closed. Using a newer ceiling alone does not verify SDK readiness. See [Solana's December 24 changelog](https://solana.com/news/solana-changelog-december-24-2026) for experimental v2 context.
+
+## Check a saved RPC response
+
+If you saved the full JSON-RPC response to `block.json`, pass the exact slot you requested. This example uses the first sample slot. The small Python command adds the slot to the envelope and writes one line. Run these commands in Bash.
+
+```bash
+set -o pipefail
+python3 -c 'import json,sys; r=json.load(sys.stdin); print(json.dumps(dict(r,slot=int(sys.argv[1]))))' 487294674 < block.json |
+  python3 block_impact.py - --max-version 0 --details full --json
+```
+
+For CI, use a representative capture from a reader that can fetch all sampled blocks. Keep the capture outside git if it contains private data. A green check only covers the supplied sample. The [workflow](.github/workflows/test.yml) shows how to assert the expected rejection and the compatible case separately.
+
+If a reader already missed transactions, [Solana Replay Check](https://github.com/shelbygrayman/solana-replay-check) can compare its stored rows with finalized transaction IDs and stage missing payloads.
+
+## Benchmark
+
+```sh
+python3 -m unittest -v
+python3 bench.py
+```
+
+Both synthetic fixtures contain 1,000 v1 transactions and 99,000 v0 transactions. A v0 reader sees very different outcomes depending on how the v1 transactions are distributed.
+
+| Distribution | Requests rejected | Transactions blocked | Median |
+| --- | ---: | ---: | ---: |
+| All v1 in ten blocks | 10 / 1,000 | 1,000 | 85.639 ms |
+| One v1 in each block | 1,000 / 1,000 | 100,000 | 97.657 ms |
+
+Seven runs after one warmup, including in-memory JSONL parsing and analysis. Network, disk, fixture generation and report serialization are excluded. See [results.json](results.json) for the raw runs. This benchmark measures a minimal input shape. Full RPC payloads will take more time to parse.
