@@ -4,7 +4,7 @@
 
 A single v1 transaction can stop a v0 reader from fetching an entire block. In the three blocks below, that would hide 637 v1 transactions **plus 367 older transactions**. Block Impact measures both numbers from a saved capture.
 
-The Python 3.10+ CLI works offline without dependencies, keys or telemetry. A separate [optional probe](#verify-the-model-on-public-mainnet) can compare the model with live RPC responses.
+The Python 3.10+ CLI works offline without dependencies, keys or telemetry. The [WebSocket checker](#check-a-block-subscription) finds retry loops in saved notifications. A separate [optional probe](#verify-the-model-on-public-mainnet) can compare the model with live RPC responses.
 
 ## One minute demo
 
@@ -70,6 +70,53 @@ The expected outcome is a successful full v1 read and a successful signatures-on
 * Exit 2 means insufficient evidence. Check endpoint availability, history, response size and sample consistency. The probe retries HTTP 429 twice and never treats a transport failure as a version rejection.
 
 Manual runs of [Block Impact](.github/workflows/test.yml) run this probe after all three offline test jobs pass. Pushes and pull requests only run offline checks. The output contains aggregate counts and public slots, with no raw transaction payloads.
+
+## Check a block subscription
+
+A busy WebSocket can keep failing on one slot. Solana's [blockSubscribe documentation](https://solana.com/developers/docs/rpc/websocket/blocksubscribe) describes a version failure that returns a normal notification envelope with a null block and a populated error. A message counter alone misses this.
+
+Try a synthetic retry loop. The command exits 1.
+
+```sh
+python3 subscription_check.py - <<'JSONL'
+{"jsonrpc":"2.0","method":"blockNotification","params":{"subscription":7,"result":{"context":{"slot":42},"value":{"slot":42,"block":null,"err":{"UnsupportedTransactionVersion":1}}}}}
+{"jsonrpc":"2.0","method":"blockNotification","params":{"subscription":7,"result":{"context":{"slot":43},"value":{"slot":42,"block":null,"err":{"UnsupportedTransactionVersion":1}}}}}
+JSONL
+```
+
+```text
+Notifications 2 | Unresolved pairs 1 | Possible stalls 1
+Subscription 7 | 0 delivered | 2 errors | 0 recovered
+  Possible stall at slot 42 after 2 consecutive errors
+  Slot 42 (line 1) | Errors 2 | Storage errors 0 | Unsupported versions [1]
+```
+
+For your own capture, save one `blockNotification` per line in arrival order. Keep one connection per file and split the capture if subscription IDs are reused. Exclude acknowledgements, heartbeats and other methods. Keep private captures out of git.
+
+```sh
+python3 subscription_check.py captures/blocks.jsonl --json
+```
+
+* **Exit 0** means every observed error had a later successful delivery for the same subscription ID and `value.slot`. The report counts recoveries and includes any past errors in the error total.
+* **Exit 1** means at least one pair is unresolved. A possible stall requires two or more consecutive errors at the same slot at the end of that subscription's capture, beyond its highest delivered slot if any. A single error still needs investigation. `BlockStoreError` is reported separately from version errors.
+* **Exit 2** means insufficient or inconsistent evidence. Empty input, missing blockhash on success, unknown errors and malformed lines produce no partial report.
+
+Check the version ceiling and decoder support when you see an unsupported version. For storage errors, check provider availability and history. Reconcile any missing data before advancing your checkpoint.
+
+This offline check counts deliveries, including duplicates. It checks for a nonempty blockhash on success without validating block contents, finality or identity. It cannot detect total silence or infer missing blocks from slot gaps. Filters and skipped slots can cause legitimate jumps. Memory tracks the current notification, subscription IDs and unresolved pairs.
+
+### WebSocket benchmark
+
+Run `python3 bench_subscription.py`. Each of 100 simulated subscriptions sends 100 messages. A counter sees identical traffic in every group.
+
+| Last observed outcome | Subscriptions | Unresolved pairs | Possible stalls |
+| --- | ---: | ---: | ---: |
+| Repeated version error | 25 | 25 | 25 |
+| Version error followed by recovery | 25 | 0 | 0 |
+| Single storage error | 25 | 25 | 0 |
+| Normal delivery | 25 | 0 | 0 |
+
+Median **90.537 ms** for 10,000 minimal synthetic notifications on Linux x86_64 with Python 3.12.16. Seven runs after one warmup include in-memory JSONL parsing and report construction. Network, disk, fixture generation and output formatting are excluded. Full blocks will take longer. The script prints each timing and checks outcomes per subscription.
 
 ## Use your own blocks
 
